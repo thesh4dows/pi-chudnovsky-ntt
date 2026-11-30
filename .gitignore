@@ -1,0 +1,12 @@
+# Eseguibili
+pi_ntt
+pi_ntt.exe
+test_mul
+test_mul.exe
+*.o
+
+# Risultati dei calcoli (possono pesare diversi GB)
+pi*.txt
+
+# Editor
+.vscode/
