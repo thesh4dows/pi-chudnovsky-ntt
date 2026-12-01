@@ -1,74 +1,87 @@
-# π con Chudnovsky + NTT
+# π with Chudnovsky + NTT
 
-Programma in C++ che calcola le cifre decimali di π con la formula di Chudnovsky.
-Usa una moltiplicazione di interi enormi scritta da zero (NTT parallela e vettorizzata AVX2)
-insieme a GMP, e funziona sia su **Windows** (tramite MSYS2) sia su **Linux**.
+A C++ program that computes the decimal digits of π with the Chudnovsky formula.
+It combines GMP with a big-integer multiplication written from scratch (a parallel,
+AVX2-vectorized number-theoretic transform), and runs on both **Windows** (through MSYS2)
+and **Linux**.
 
-È un progetto didattico e sperimentale, ispirato alle tecniche di
-[y-cruncher](https://www.numberworld.org/y-cruncher/). Per i record mondiali resta y-cruncher lo strumento di riferimento.
+This is an educational and experimental project, inspired by the techniques of
+[y-cruncher](https://www.numberworld.org/y-cruncher/). For world records, y-cruncher remains the reference tool.
 
-## Caratteristiche
+## Features
 
-- **Formula di Chudnovsky** con *binary splitting* parallelo (OpenMP).
-- **Eliminazione dei fattori comuni** tra P e Q durante il binary splitting: i numeri vengono
-  tenuti insieme alla loro fattorizzazione (ottenuta con un crivello) e semplificati a ogni unione,
-  come nel programma `gmp-chudnovsky`. Q e T risultano più corti del 40–46%.
-- **Moltiplicazione NTT propria** sul primo p = 2⁶⁴ − 2³² + 1: schema four-step, farfalle radix-4,
-  lunghezze 2ᵏ, 3·2ᵏ e 5·2ᵏ, istruzioni AVX2 (con ripiego scalare se AVX2 non c'è).
-- **Q/T con Karp–Markstein** e **1/√10005 con il metodo di Newton**, con riuso delle trasformate.
-- **Precisione troncata** nelle unioni finali: si calcola solo quello che serve.
-- **Conversione in decimale** divide et impera, con prodotti "ripiegati" ai livelli alti.
-- **Nessun limite di GMP su Windows**: i numeri oltre ~4 miliardi di bit non passano mai da GMP.
-- **Modalità di verifica** che confronta il risultato con il metodo classico, cifra per cifra.
+- **Chudnovsky formula** with parallel *binary splitting* (OpenMP).
+- **Common-factor removal** between P and Q during binary splitting: every number is kept
+  together with its factorization (obtained from a sieve) and simplified at each merge,
+  as in the `gmp-chudnovsky` program. Q and T end up 40–46% shorter.
+- **Custom NTT multiplication with three 31-bit primes**
+  (2113929217, 2013265921, 1811939329):
+  - Montgomery arithmetic on 8 lanes at a time with AVX2, using the native 32×32→64-bit multiplier;
+  - 32-bit digits, with the result rebuilt from the three residues via the Chinese remainder theorem (Garner);
+  - four-step scheme, radix-4 butterflies, transform lengths 2ᵏ and 3·2ᵏ;
+  - fused passes (digit splitting inside the column pass; forward rows, pointwise product and
+    inverse rows in a single sweep) to save memory bandwidth;
+  - scalar fallback if AVX2 is not available.
+- **Very large products** (above ~50 million limbs) are split into pieces that reuse the transform
+  of the other factor, or handled with Karatsuba.
+- **Q/T with Karp–Markstein** and **1/√10005 with Newton's method**, reusing transforms.
+- **Truncated precision** in the final merges: only what is actually needed gets computed.
+- **Decimal conversion** by divide and conquer, with "wrapped" (cyclic) products at the top levels.
+- **No GMP size limit on Windows**: numbers above ~4 billion bits never go through GMP.
+- **Verification mode** that compares the result with the classic method, digit by digit.
 
-## Prestazioni
+## Performance
 
-Misurate su un AMD Zen 2 con 6 core / 12 thread, Windows, MSYS2:
+Measured on an AMD Zen 2 with 6 cores / 12 threads, Windows, MSYS2:
 
-| Cifre         | Programma GMP classico      | Questo programma |
-|---------------|-----------------------------|------------------|
-| 100 milioni   | 38,7 s                      | ~25–27 s         |
-| 1 miliardo    | 698 s (solo su Linux/WSL)   | ~360 s           |
+| Digits        | Classic GMP program         | Previous version (Goldilocks NTT) | This version (3-prime NTT) |
+|---------------|-----------------------------|-----------------------------------|----------------------------|
+| 20 million    | –                           | –                                 | ~3.2 s                     |
+| 100 million   | 38.7 s                      | ~25–27 s                          | ~18–20 s                   |
+| 1 billion     | 698 s (Linux/WSL only)      | ~360 s                            | not measured yet           |
 
-I tempi variano del 5–10% da un'esecuzione all'altra e dipendono molto dal processore e dalla memoria.
+Times vary by 5–10% between runs and depend heavily on the processor and memory.
 
-## Requisiti
+On a single thread, the new multiplication computes a 3-million-limb product in about 1.0 s,
+versus 3.0 s for the previous NTT and 1.4 s for GMP's `mpn_mul`.
 
-- Un processore **x86-64** (AVX2 consigliato: Intel Haswell / AMD Zen o successivi).
-- **g++** con supporto C++17 e **OpenMP**.
-- La libreria **GMP** con i binding C++ (`gmpxx`).
-- **RAM**: 100 milioni di cifre stanno comodamente in pochi GB. Per 1 miliardo il picco di memoria
-  è di diversi GB: indicativamente sono consigliati 16 GB o più.
-- **Disco**: il file di output occupa circa 1 byte per cifra (1 GB per 1 miliardo di cifre).
+## Requirements
 
-## Compilazione
+- An **x86-64** processor (AVX2 recommended: Intel Haswell / AMD Zen or later).
+- **g++** with C++17 and **OpenMP** support.
+- The **GMP** library with its C++ bindings (`gmpxx`).
+- **RAM**: 100 million digits fit comfortably in a few GB. For 1 billion digits the memory peak
+  is several GB: 16 GB or more is recommended.
+- **Disk**: the output file takes about 1 byte per digit (1 GB for 1 billion digits).
+
+## Building
 
 ### Windows (MSYS2)
 
-1. Installa [MSYS2](https://www.msys2.org) e apri il terminale **MSYS2 MINGW64** dal menu Start
-   (non "UCRT64" né "MSYS").
-2. Aggiorna il sistema (se il terminale si chiude, riaprilo e ripeti il comando):
+1. Install [MSYS2](https://www.msys2.org) and open the **MSYS2 MINGW64** terminal from the Start menu
+   (not "UCRT64" or "MSYS").
+2. Update the system (if the terminal closes, reopen it and run the command again):
    ```bash
    pacman -Syu
    ```
-3. Installa compilatore, GMP, OpenMP e git:
+3. Install the compiler, GMP, OpenMP and git:
    ```bash
    pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-gmp mingw-w64-x86_64-libgomp git
    ```
-4. Scarica il progetto e compila:
+4. Download the project and build it:
    ```bash
-   git clone https://github.com/TUO_UTENTE/pi-chudnovsky-ntt.git
+   git clone https://github.com/YOUR_USERNAME/pi-chudnovsky-ntt.git
    cd pi-chudnovsky-ntt
    ./build.sh
    ```
 
-Il programma compilato usa le DLL di MSYS2. Lancialo dal terminale MSYS2 MINGW64, oppure copia
-accanto a `pi_ntt.exe` le DLL elencate da `ldd pi_ntt.exe | grep mingw64`
-(si trovano in `C:\msys64\mingw64\bin`).
+The compiled program uses the MSYS2 DLLs. Run it from the MSYS2 MINGW64 terminal, or copy
+the DLLs listed by `ldd pi_ntt.exe | grep mingw64` next to `pi_ntt.exe`
+(they are in `C:\msys64\mingw64\bin`). Alternatively, add `-static` when compiling.
 
 ### Linux
 
-Installa compilatore e GMP con il gestore di pacchetti della tua distribuzione:
+Install the compiler and GMP with your distribution's package manager:
 
 ```bash
 # Debian / Ubuntu
@@ -79,109 +92,173 @@ sudo dnf install gcc-c++ gmp-devel git
 sudo pacman -S gcc gmp git
 ```
 
-Poi:
+Then:
 ```bash
-git clone https://github.com/TUO_UTENTE/pi-chudnovsky-ntt.git
+git clone https://github.com/YOUR_USERNAME/pi-chudnovsky-ntt.git
 cd pi-chudnovsky-ntt
 chmod +x build.sh
 ./build.sh
 ```
 
-Su Linux GMP non ha limiti di dimensione, e tutto funziona allo stesso modo.
+On Linux GMP has no size limits, and everything works the same way.
 
-### Compilazione manuale
+### Manual build
 
-Se preferisci non usare `build.sh`:
+If you prefer not to use `build.sh`:
 ```bash
-g++ -O3 -march=native -fopenmp src/pi_ntt.cpp -o pi_ntt -lgmpxx -lgmp
+g++ -O3 -march=native -fopenmp -std=c++17 src/pi_ntt.cpp -o pi_ntt -lgmpxx -lgmp
 ```
 
-`-march=native` ottimizza per il processore della macchina su cui compili. Per un eseguibile
-da usare su altri PC, sostituiscilo con `-mavx2` (o toglilo del tutto per la versione scalare).
+`-march=native` optimizes for the processor of the machine you compile on. For an executable
+meant to run on other PCs, replace it with `-mavx2` (or remove it entirely for the scalar version).
 
-## Uso
+The first line printed by the program shows the SIMD mode in use: it should read
+`SIMD: AVX2 (3 primi da 31 bit)`. If it says `scalare`, AVX2 is not enabled: rebuild with
+`-march=native` or `-mavx2`.
+
+## Usage
 
 ```
-pi_ntt CIFRE [FILE_OUTPUT] [opzioni]
+pi_ntt DIGITS [OUTPUT_FILE] [options]
 ```
 
-| Argomento / opzione | Significato |
-|---|---|
-| `CIFRE` | Numero di cifre decimali da calcolare (dopo la virgola). |
-| `FILE_OUTPUT` | Se indicato, salva `3.` seguito dalle cifre in questo file. Altrimenti stampa l'inizio e la fine. |
-| `--verifica` | Ricalcola le cifre con il metodo classico di GMP e le confronta una per una (fino a 100 milioni di cifre). |
-| `--laterale=N` | Thread usati per calcolare 1/√10005 e le potenze di 10 in parallelo al binary splitting (default: thread/3). |
-| `--conv=N` | In quanti pezzi dividere la conversione prima di passarla a GMP in parallelo (default: numero di thread). |
-| `--soglia=X` | Toglie un fattore comune solo se vale almeno X volte la dimensione dei numeri (default 0 = sempre). Serve solo per esperimenti. |
+The first argument that is not an option is the number of digits; the second, if present,
+is the output file. Options can appear in any order. The option names are in Italian, as
+in the program.
 
-Esempi:
+In the MSYS2 / Linux shell, programs in the current folder are started with `./`
+(for example `./pi_ntt.exe 1000000`).
+
+### Arguments and options
+
+| Argument / option | Default | Description |
+|---|---|---|
+| `DIGITS` | 1000000 | Number of decimal digits to compute (after the decimal point). |
+| `OUTPUT_FILE` | none | If given, writes `3.` followed by the digits to this file. Otherwise only the first 58 and last 50 digits are printed. |
+| `--verifica` | off | After the computation, recomputes the digits with the classic GMP method (independent binary splitting, GMP square root and division) and compares them one by one. Skipped above 100 million digits, where it would be too slow. |
+| `--blocco=N` | 1000000 | Number of series terms per binary-splitting block. Blocks are computed in parallel with GMP; the levels above them are merged with truncated precision (and the NTT for large products). Smaller blocks keep more threads busy but lose some common-factor removal between blocks. Each term gives about 14.18 digits. |
+| `--unione=R` | 6 | Block merge strategy. At each merge level the program chooses between GMP in parallel (one product per thread) and the NTT (one product at a time, on all threads). R is how many times faster the NTT on all threads is assumed to be than GMP on one thread; the NTT is chosen when its estimated time is lower and the products are large. `--unione=0` always uses GMP in parallel when there are enough products (the previous behaviour). |
+| `--laterale=N` | threads / 3 | Threads used to compute 1/√10005 and the powers of 10 for the decimal conversion, in parallel with the binary splitting. |
+| `--conv=N` | 2 × threads | Number of pieces the decimal conversion is split into before handing them to GMP in parallel (the top levels use the NTT). |
+| `--soglia=X` | 0 | Removes a common factor only if its size is at least X times the size of the two numbers involved (0 = always remove). For experiments only. |
+
+### Number of threads
+
+The program uses all available threads (OpenMP). To change that, set `OMP_NUM_THREADS` before running it:
+
 ```bash
-./pi_ntt 1000000                      # 1 milione di cifre, stampa inizio e fine
-./pi_ntt 100000000 --verifica         # 100 milioni, con verifica
-./pi_ntt 1000000000 pi.txt            # 1 miliardo, salvato in pi.txt
-./pi_ntt 1000000000 pi.txt 2>/dev/null   # senza le righe con i tempi delle fasi
+export OMP_NUM_THREADS=8          # MSYS2 / Linux shell
+set OMP_NUM_THREADS=8             # Windows Command Prompt
+$env:OMP_NUM_THREADS=8            # PowerShell
 ```
 
-Durante il calcolo il programma stampa, sul canale degli errori, i tempi di ogni fase.
-Sono utili per capire dove va il tempo sul tuo PC.
+### Examples
 
-## Verificare il risultato
+```bash
+./pi_ntt 1000000                          # 1 million digits, prints the first and last digits
+./pi_ntt 20000000 --verifica              # 20 million digits, with verification
+./pi_ntt 100000000 pi.txt                 # 100 million digits, saved to pi.txt
+./pi_ntt 100000000 --blocco=500000        # 100 million digits with smaller blocks (16 instead of 8)
+./pi_ntt 100000000 --unione=0             # previous merge strategy, for comparison
+./pi_ntt 1000000000 pi.txt                # 1 billion digits, saved to pi.txt
+./pi_ntt 1000000000 pi.txt 2>/dev/null    # without the per-phase timing lines
+```
 
-- `--verifica` confronta il risultato con un calcolo indipendente (binary splitting classico,
-  radice e divisione di GMP), cifra per cifra. È consigliato fino a 100 milioni di cifre.
-- `test_mul` controlla la moltiplicazione NTT confrontandola con GMP su numeri casuali sempre più
-  grandi, e ne misura la velocità:
+### Program output
+
+- On **standard output**: the parameters (digits, threads, SIMD mode), the total time, the
+  verification result and either the start and end of the digits or the name of the saved file.
+- On **standard error**: the time of each phase (sieve, binary splitting, block merge,
+  Q/T, final product, decimal conversion) with some details: CPU time spent on common-factor
+  removal, how many merge levels used GMP or the NTT, and how the conversion time is split.
+  These lines help you see where the time goes on your PC and tune the options.
+
+## Verifying the result
+
+- `--verifica` compares the result with an independent computation, digit by digit.
+  It is recommended up to 100 million digits.
+- `test_mul` checks the NTT multiplication against GMP on increasingly large random numbers,
+  and measures its speed:
   ```bash
-  ./test_mul            # fino a 10 milioni di limb (~385 milioni di cifre di prodotto)
-  ./test_mul 1000000    # fino a 1 milione di limb
+  ./test_mul            # up to 10 million limbs (~385 million digits of product)
+  ./test_mul 1000000    # up to 1 million limbs
   ```
-- Oltre i 100 milioni di cifre, puoi confrontare due file prodotti con impostazioni diverse
-  (ad esempio con e senza un'opzione) usando `cmp file1.txt file2.txt`.
+- Beyond 100 million digits, you can compare two files produced with different settings
+  (for example with and without an option) with `cmp file1.txt file2.txt`.
 
-## Come funziona
+## Tuning
 
-1. **Crivello.** Per ogni numero dispari fino a 6N si calcola il fattore primo più piccolo.
-   Serve a fattorizzare istantaneamente ogni termine della serie.
-2. **Binary splitting a blocchi (GMP).** I termini sono divisi in blocchi di circa 5 milioni
-   ciascuno, calcolati in parallelo. A ogni unione si toglie il massimo comun divisore tra
-   P_sinistra e Q_destra, ricavato confrontando le fattorizzazioni.
-3. **In parallelo:** 1/√10005 (Newton) e le potenze di 10 per la conversione, che non dipendono dalla serie.
-4. **Unione dei blocchi.** Quando le moltiplicazioni indipendenti sono tante si usa GMP, una per
-   core; quando sono poche e enormi si usa la NTT su tutti i core. I numeri vengono troncati alla
-   precisione che serve davvero.
-5. **Q/T con Karp–Markstein.** Il reciproco di T si calcola a metà precisione; una sola correzione
-   porta Q/T alla precisione piena.
-6. **π = 33366675 · z · Q/T**, con z = 2⁷/√10005.
-7. **Conversione in decimale**, divide et impera: moltiplicazioni enormi con la NTT ai livelli
-   alti, poi tanti pezzi indipendenti con GMP in parallelo.
+The defaults were tuned on a 6-core Zen 2. On a different machine:
 
-## Struttura del progetto
+1. Run the size you care about a few times with different `--blocco` values
+   (for example 2000000, 1000000, 500000) and keep the fastest.
+   Run each setting at least twice: times vary between runs.
+2. Look at the "binary splitting" and "unione dei blocchi" lines: smaller blocks move time
+   from the first to the second; what matters is their sum.
+3. Optionally compare `--unione=0`, the default and `--unione=10`.
+
+## How it works
+
+1. **Sieve.** For every odd number up to 6N, the smallest prime factor is stored.
+   This makes factoring every term of the series instantaneous.
+2. **Block binary splitting (GMP).** The terms are split into blocks (1 million terms each by
+   default, see `--blocco`), computed in parallel. At each merge the greatest common divisor
+   between P_left and Q_right is removed, derived by comparing the factorizations.
+3. **In parallel:** 1/√10005 (Newton) and the powers of 10 for the conversion, which do not depend on the series.
+4. **Block merge.** Numbers are truncated to the precision that is actually needed. At each level
+   the program estimates whether it is faster to run many GMP products in parallel (one per core)
+   or the NTT on all cores, one product at a time (see `--unione`).
+5. **Q/T with Karp–Markstein.** The reciprocal of T is computed at half precision; a single correction
+   brings Q/T to full precision.
+6. **π = 33366675 · z · Q/T**, with z = 2⁷/√10005.
+7. **Decimal conversion**, divide and conquer: huge multiplications with the NTT at the top
+   levels, then many independent pieces with GMP in parallel.
+
+### The NTT multiplication
+
+AVX2 has no 64×64-bit multiplication, so the previous version (a single 64-bit prime,
+p = 2⁶⁴ − 2³² + 1) needed about 45 instructions for 4 modular products and used only 16 useful
+bits per 64-bit element. The current version uses three primes below 2³¹ with Montgomery
+reduction: about 14 instructions for 8 products, and 32-bit digits. Each product is computed
+modulo the three primes and the exact coefficients (below 2⁹³) are rebuilt with the Chinese
+remainder theorem.
+
+The transforms use the four-step scheme: columns in batches of 16 (one cache line per row),
+then contiguous rows. The last three levels of each row are done on transposed 8×8 blocks, so
+every butterfly stays vectorized; the order of the frequencies does not matter, because the
+forward and inverse transforms are consistent with each other. Twiddle tables are kept in
+Montgomery form with w·p⁻¹ precomputed, and cached between calls.
+
+## Project structure
 
 ```
-src/pi_ntt.cpp      programma principale
-src/bigmul.hpp      moltiplicazione NTT (four-step, radix-4, AVX2)
-tests/test_mul.cpp  verifica e benchmark della moltiplicazione contro GMP
-build.sh            script di compilazione (Linux e MSYS2)
+src/pi_ntt.cpp      main program
+src/bigmul.hpp      NTT multiplication (three 31-bit primes, four-step, radix-4, AVX2)
+tests/test_mul.cpp  verification and benchmark of the multiplication against GMP
+build.sh            build script (Linux and MSYS2)
 ```
 
-## Limiti noti
+## Known limitations
 
-- Il limite pratico è la **RAM**: le trasformate NTT usano circa 4 volte la memoria dei numeri
-  che moltiplicano.
-- Il crivello e la fattorizzazione usano aritmetica a 32 bit: il programma è pensato per meno di
-  ~10 miliardi di cifre.
-- I parametri (dimensione dei blocchi, soglie, `--conv`) sono stati tarati su un processore Zen 2
-  a 6 core. Su altre macchine i valori ottimali possono essere diversi.
+- The practical limit is **RAM**: an NTT product uses roughly 4–6 times the memory of its result.
+- The sieve and the factorization use 32-bit arithmetic: the program is meant for fewer than
+  ~10 billion digits.
+- A single convolution handles products up to ~50 million limbs (about 480 million digits of π
+  for the largest products). Beyond that, products are split into pieces, which still works but is
+  less efficient.
+- The parameters (block size, thresholds, `--conv`, `--unione`) were tuned on a 6-core Zen 2
+  processor. On other machines the best values may differ.
 
-## Riferimenti e ringraziamenti
+## References and acknowledgements
 
-- D. V. Chudnovsky e G. V. Chudnovsky, la formula per 1/π (1988).
-- Il metodo del *binary splitting* per le serie ipergeometriche.
-- `gmp-chudnovsky` di Hanhong Xue, per l'idea dell'eliminazione dei fattori comuni con il crivello.
-- [y-cruncher](https://www.numberworld.org/y-cruncher/) di Alexander J. Yee, fonte di ispirazione per la NTT four-step e per molte delle tecniche usate.
-- [GMP](https://gmplib.org/), la GNU Multiple Precision Arithmetic Library.
+- D. V. Chudnovsky and G. V. Chudnovsky, the formula for 1/π (1988).
+- The *binary splitting* method for hypergeometric series.
+- `gmp-chudnovsky` by Hanhong Xue, for the idea of removing common factors with a sieve.
+- [y-cruncher](https://www.numberworld.org/y-cruncher/) by Alexander J. Yee, the inspiration for the four-step NTT and many of the techniques used.
+- P. L. Montgomery, "Modular multiplication without trial division" (1985), for the modular reduction used in the NTT.
+- [GMP](https://gmplib.org/), the GNU Multiple Precision Arithmetic Library.
 
-## Licenza
+## License
 
-Il codice di questo progetto è distribuito con licenza MIT (vedi `LICENSE`).
-Il programma usa la libreria GMP, distribuita con licenza GNU LGPL v3 / GNU GPL v2.
+The code of this project is distributed under the MIT license (see `LICENSE`).
+The program uses the GMP library, distributed under the GNU LGPL v3 / GNU GPL v2.
