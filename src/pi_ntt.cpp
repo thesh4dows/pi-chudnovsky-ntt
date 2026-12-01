@@ -1,11 +1,11 @@
 // pi_ntt.cpp - Pi greco con la formula di Chudnovsky:
 //   0) in parallelo al binary splitting: 1/sqrt(10005) e le potenze di 10 della conversione
 //   1) binary splitting a blocchi con GMP, togliendo i fattori comuni tra P e Q
-//   2) unione dei blocchi con precisione troncata (GMP in parallelo o la nostra NTT)
+//   2) unione dei blocchi con precisione troncata (GMP in parallelo o la nostra NTT a 3 primi)
 //   3) Q/T con Karp-Markstein, poi pi = 33366675 * z * Q/T
 //   4) conversione in decimale divide et impera, con prodotti "ripiegati" ai livelli alti
 //
-// Uso:  pi_ntt.exe CIFRE [FILE_OUTPUT] [--verifica] [--laterale=N] [--soglia=X]
+// Uso:  pi_ntt.exe CIFRE [FILE_OUTPUT] [--verifica] [--laterale=N] [--soglia=X] [--conv=N] [--blocco=N] [--unione=R]
 
 #include "bigmul.hpp"
 #include <gmp.h>
@@ -27,13 +27,16 @@ using u64 = bigmul::u64;
 using Nat = std::vector<u64>;   // intero naturale: limb da 64 bit, little endian, senza zeri in testa
 static_assert(sizeof(mp_limb_t) == sizeof(u64), "servono limb GMP a 64 bit");
 
-constexpr std::size_t NTT_MIN = 40000;                 // limb: sotto, la moltiplicazione la fa GMP
+constexpr std::size_t NTT_MIN = 20000;                 // limb: sotto, la moltiplicazione la fa GMP
 constexpr double GMP_SAFE_BITS = 3.8e9;                // bit: verificato corretto fino a 4,1e9 su Windows
 constexpr std::size_t GUARD_LIMBS = 2;
 constexpr std::size_t BASE = 2048;                     // cifre del caso base della conversione
 constexpr double LOG2_10 = 3.321928094887362;
 constexpr double DIGITS_PER_TERM = 14.181647462725477;
 static double g_conv_jobs = 0;   // pezzi in parallelo nella conversione (0 = automatico)
+static double g_block_terms = 1.0e6;   // termini per blocco del binary splitting (--blocco)
+static double g_merge_ratio = 6.0;     // unione: quante volte la NTT (tutti i thread) batte GMP (1 thread); 0 = sempre GMP in parallelo
+static int g_merge_lv_gmp = 0, g_merge_lv_ntt = 0;   // livelli dell'unione fatti con GMP in parallelo / con la NTT
 static inline mp_limb_t* LP(u64* p) { return reinterpret_cast<mp_limb_t*>(p); }
 static inline const mp_limb_t* LP(const u64* p) { return reinterpret_cast<const mp_limb_t*>(p); }
 
@@ -60,54 +63,35 @@ static Nat mul(const Nat& a, const Nat& b, bool allow_ntt = true) {
     return mul_ptr(a.data(), a.size(), b.data(), b.size(), allow_ntt);
 }
 
-// Prodotto "ripiegato": trasformata lunga almeno min_digits cifre da 16 bit, anche se
-// piu' corta del prodotto. Le cifre oltre la lunghezza si sommano a quelle basse.
-// Restituisce n/4 limb (non normalizzati). Richiede 4*na <= n e 4*nb <= n.
-static Nat mul_wrap(const u64* a, std::size_t na, const u64* b, std::size_t nb, std::size_t min_digits) {
-    std::size_t n = 0, m = 1;
-    bigmul::choose_size(min_digits, n, m);
-    std::unique_ptr<u64[]> fa(new u64[n + 1]);
-    std::unique_ptr<u64[]> fb(new u64[n]);
-    bigmul::split16(a, na, fa.get(), n);
-    bigmul::ntt_forward(fa.get(), n, m);
-    bigmul::split16(b, nb, fb.get(), n);
-    bigmul::ntt_forward(fb.get(), n, m);
-    bigmul::pointwise(fa.get(), fb.get(), n, bigmul::inv_mod((u64)n));
-    fb.reset();
-    bigmul::ntt_inverse(fa.get(), n, m);
-    fa[n] = 0;
-    Nat out(n / 4);
-    bigmul::carry_pack(fa.get(), n, out.data(), out.size());   // il riporto finale si scarta
-    return out;
+// Prodotto "ripiegato": convoluzione ciclica lunga N >= min_limbs limb, anche se piu' corta
+// del prodotto: i limb oltre N si sommano a quelli bassi (il riporto finale si scarta).
+// Restituisce false se la lunghezza non e' disponibile (prodotti enormi).
+static bool mul_wrap(const u64* a, std::size_t na, const u64* b, std::size_t nb, std::size_t min_limbs, Nat& out) {
+    return bigmul::mul_cyclic(a, na, b, nb, min_limbs, out);
 }
 
-// Moltiplicazioni ripetute per lo stesso x: la trasformata di x si calcola una volta sola.
+// Moltiplicazioni ripetute per lo stesso x: lo "spettro" di x (le 3 trasformate) si calcola una volta sola.
 class Reuse {
 public:
     Reuse(const Nat& x, std::size_t max_out) : x_(x), max_(max_out) {
         if (x.size() < NTT_MIN) return;
+        std::size_t n = 0, m = 1;
+        if (!bigmul::plan_limbs(max_out, n, m)) return;
         ntt_ = true;
-        bigmul::choose_size(4 * max_out - 1, n_, m_);
-        fx_.reset(new u64[n_ + 1]);
-        bigmul::split16(x.data(), x.size(), fx_.get(), n_);
-        bigmul::ntt_forward(fx_.get(), n_, m_);
+        bigmul::forward(x.data(), x.size(), fx_, n, m);
     }
     Nat times(const Nat& y) {
         if (y.empty() || x_.empty()) return {};
-        const bool same = (&y == &x_);
         if (!ntt_ || y.size() < NTT_MIN || x_.size() + y.size() > max_) return mul(x_, y);
-        std::unique_ptr<u64[]> w(new u64[n_ + 1]);
-        if (same) {
-            std::copy(fx_.get(), fx_.get() + n_, w.get());
-        } else {
-            bigmul::split16(y.data(), y.size(), w.get(), n_);
-            bigmul::ntt_forward(w.get(), n_, m_);
-        }
-        bigmul::pointwise(w.get(), fx_.get(), n_, bigmul::inv_mod((u64)n_));
-        bigmul::ntt_inverse(w.get(), n_, m_);
-        w[n_] = 0;
         Nat out(x_.size() + y.size());
-        bigmul::carry_pack(w.get(), 4 * out.size(), out.data(), out.size());
+        if (&y == &x_) {   // quadrato: basta lo spettro di x
+            bigmul::Spectrum w;
+            bigmul::copy(fx_, w);
+            bigmul::multiply(w, fx_);
+            bigmul::inverse_to(w, out.data(), out.size());
+        } else {
+            bigmul::conv_spectrum(fx_, y.data(), y.size(), out.data(), out.size());
+        }
         normalize(out);
         return out;
     }
@@ -116,8 +100,7 @@ private:
     const Nat& x_;
     std::size_t max_;
     bool ntt_ = false;
-    std::size_t n_ = 0, m_ = 1;
-    std::unique_ptr<u64[]> fx_;
+    bigmul::Spectrum fx_;
 };
 
 static Nat mul_small(const Nat& a, u64 v) {
@@ -673,9 +656,20 @@ static Part merge_all(std::vector<Part> parts, int threads, std::size_t Rp) {
         double max_bits = 0;
         for (const auto& j : jobs) max_bits = std::max(max_bits, (double)job_limbs(j) * 64.0);
         const bool gmp_ok = max_bits <= GMP_SAFE_BITS;
-        const bool parallel = gmp_ok && jobs.size() >= (std::size_t)std::max(2, threads / 2);
+        std::size_t big_min = 0;   // operando piu' corto del prodotto piu' grande
+        for (const auto& j : jobs)
+            big_min = std::max(big_min, std::min(std::min(j.a->m.size(), j.pa), std::min(j.b->m.size(), j.pb)));
+        const int nthr = max_bits > 1073741824.0 ? std::max(1, threads / 2) : threads;
+        bool parallel = gmp_ok && jobs.size() >= (std::size_t)std::max(2, threads / 2);
+        // Prodotti grandi: meglio la NTT (tutti i thread, un prodotto alla volta) che GMP (un thread
+        // per prodotto) quando  jobs / g_merge_ratio  <  ondate di GMP = ceil(jobs / nthr).
+        if (parallel && g_merge_ratio > 0 && big_min >= 8 * NTT_MIN) {
+            const double waves = std::ceil((double)jobs.size() / (double)nthr);
+            if ((double)jobs.size() < g_merge_ratio * waves) parallel = false;
+        }
+        if (parallel) ++g_merge_lv_gmp;
+        else ++g_merge_lv_ntt;
         if (parallel) {
-            const int nthr = max_bits > 1073741824.0 ? std::max(1, threads / 2) : threads;
             #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)
             for (long long j = 0; j < (long long)jobs.size(); ++j)
                 *jobs[j].out = mul_trunc(*jobs[j].a, jobs[j].pa, *jobs[j].b, jobs[j].pb, Rp, false);
@@ -738,12 +732,11 @@ static Nat low_fraction(const u64* F, std::size_t L, const Nat& P10, std::size_t
     const std::size_t off = L > need ? L - need : 0;
     const std::size_t Lt = L - off;
     Nat prod;
-    if (allow_ntt && off > 0 && std::min(Lt, n10) >= NTT_MIN) {
-        // Prodotto ripiegato: basta una trasformata lunga Lt limb invece di Lt + n10.
+    if (allow_ntt && off > 0 && std::min(Lt, n10) >= NTT_MIN && mul_wrap(F + off, Lt, P10.data(), n10, Lt, prod)) {
+        // Prodotto ripiegato: basta una convoluzione lunga Lt limb invece di Lt + n10.
         // La parte intera (gli n10 limb alti, che non servono) si ripiega sui limb [0, n10),
         // anch'essi non usati: la finestra parte da Lt - Ll = n10 + 1. Il riporto spurio
         // che ne deriva cambia al piu' di 1 l'ultimo limb della finestra (limb di guardia).
-        prod = mul_wrap(F + off, Lt, P10.data(), n10, 4 * Lt);
     } else {
         prod = mul_ptr(F + off, Lt, P10.data(), n10, allow_ntt);
     }
@@ -830,6 +823,8 @@ int main(int argc, char** argv) {
         else if (a.rfind("--soglia=", 0) == 0) g_alpha = std::atof(a.c_str() + 9);
         else if (a.rfind("--laterale=", 0) == 0) side_threads = std::max(1, std::atoi(a.c_str() + 11));
         else if (a.rfind("--conv=", 0) == 0) g_conv_jobs = std::atof(a.c_str() + 7);
+        else if (a.rfind("--blocco=", 0) == 0) g_block_terms = std::max(1000.0, std::atof(a.c_str() + 9));
+        else if (a.rfind("--unione=", 0) == 0) g_merge_ratio = std::atof(a.c_str() + 9);
         else if (!have_digits) { digits = std::strtoull(a.c_str(), nullptr, 10); have_digits = true; }
         else output = argv[i];
     }
@@ -869,7 +864,7 @@ int main(int argc, char** argv) {
     const double qbits = (double)n_terms *
                          (std::log2(10939058860032000.0) + 3.0 * std::log2((double)n_terms + 1.0));
     std::size_t K = 1;
-    while ((double)n_terms / (double)K > 5.0e6) K <<= 1;                // ~5 milioni di termini per blocco (misurato)
+    while ((double)n_terms / (double)K > g_block_terms) K <<= 1;       // termini per blocco (--blocco, 1 milione di default)
     while (0.55 * qbits / (double)K > (double)(1ull << 29)) K <<= 1;    // e comunque sotto i limiti di GMP
     while (K > 1 && n_terms / K < 64) K >>= 1;
 
@@ -919,7 +914,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Errore interno: T non positivo.\n");
         return 1;
     }
-    std::fprintf(stderr, "  unione dei blocchi:           %8.2f s\n", omp_get_wtime() - t);
+    std::fprintf(stderr, "  unione dei blocchi:           %8.2f s   (livelli: %d con GMP in parallelo, %d con la NTT)\n",
+                 omp_get_wtime() - t, g_merge_lv_gmp, g_merge_lv_ntt);
 
     // 3) pi = 33366675 * z * (Q/T),  con z = 2^7 / sqrt(10005)
     Big Qb = std::move(root.Q);
