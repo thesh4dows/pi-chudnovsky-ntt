@@ -70,7 +70,7 @@ versus 3.0 s for the previous NTT and 1.4 s for GMP's `mpn_mul`.
    ```
 4. Download the project and build it:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/pi-chudnovsky-ntt.git
+   git clone https://github.com/thesh4dows/pi-chudnovsky-ntt.git
    cd pi-chudnovsky-ntt
    ./build.sh
    ```
@@ -94,7 +94,7 @@ sudo pacman -S gcc gmp git
 
 Then:
 ```bash
-git clone https://github.com/YOUR_USERNAME/pi-chudnovsky-ntt.git
+git clone https://github.com/thesh4dows/pi-chudnovsky-ntt.git
 cd pi-chudnovsky-ntt
 chmod +x build.sh
 ./build.sh
